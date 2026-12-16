@@ -1,0 +1,25 @@
+{
+  "name": "X iSTUDIO",
+  "short_name": "X iSTUDIO",
+  "description": "Discover films, ideas, and the people behind them.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "https://i.ibb.co.com/svPt8d3B/Gemini-Generated-Image-f86cyif86cyif86c.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "https://i.ibb.co.com/svPt8d3B/Gemini-Generated-Image-f86cyif86cyif86c.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
