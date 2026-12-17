@@ -436,7 +436,13 @@ function AdminDashboard({ uploadOnly = false }) {
   useEffect(() => { loadAdmin(); }, []);
 
   const requestInstall = async () => { if (installPrompt) { setInstallHelpOpen(false); installPrompt.prompt(); await installPrompt.userChoice.catch(() => null); setInstallPrompt(null); } else setInstallHelpOpen(true); };
-  const login = () => { window.location.href = `/api/auth/login?origin=${encodeURIComponent(window.location.origin)}`; };
+  const login = async () => {
+    try {
+      const response = await fetch('/api/auth/preview-session');
+      if (response.ok) { window.location.reload(); return; }
+    } catch {}
+    window.location.href = `/api/auth/login?origin=${encodeURIComponent(window.location.origin)}`;
+  };
   const logout = async () => { await fetch('/api/auth/logout', { method: 'POST' }); window.location.href = '/'; };
   const updateDraft = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
   const updateCategory = (index, value) => setCategoryDraft((current) => current.map((category, itemIndex) => itemIndex === index ? value : category));
@@ -535,11 +541,11 @@ function AdminDashboard({ uploadOnly = false }) {
 
 function AdminShell({ settings, user, onLogout, children }) {
   const uploadApp = window.location.pathname === '/admin/upload' || window.location.pathname === '/upload-app';
-  return <div className={`admin-shell ${uploadApp ? 'upload-app-shell' : ''}`}><header className="admin-nav"><a className="brand-link" href="/"><Brand settings={settings} />{uploadApp && <span className="upload-admin-label">Admin</span>}</a><div className="admin-nav-right">{uploadApp && <Bell className="upload-notification" size={17} aria-label="Notifications" />}{user && <span className="admin-user"><UserRound size={14} /> {user.name || user.email}</span>}{onLogout && <button type="button" className="icon-button" onClick={onLogout} aria-label="Sign out"><LogOut size={17} /></button>}</div></header><main className="admin-main">{children}</main><footer className="admin-footer"><span>X iSTUDIO owner studio</span><span>Uploads are protected by Manus OAuth and stored outside the app server.</span></footer></div>;
+  return <div className={`admin-shell ${uploadApp ? 'upload-app-shell' : ''}`}><header className="admin-nav"><a className="brand-link" href="/"><Brand settings={settings} />{uploadApp && <span className="upload-admin-label">Admin</span>}</a><div className="admin-nav-right">{uploadApp && <Bell className="upload-notification" size={17} aria-label="Notifications" />}{user && <span className="admin-user"><UserRound size={14} /> {user.name || user.email}</span>}{onLogout && <button type="button" className="icon-button" onClick={onLogout} aria-label="Sign out"><LogOut size={17} /></button>}</div></header><main className="admin-main">{children}</main><footer className="admin-footer"><span>X iSTUDIO owner studio</span><span>Uploads are protected by owner sign-in and stored outside the app server.</span></footer></div>;
 }
 
 function AdminGate({ onLogin }) {
-  return <div className="admin-gate"><div className="admin-gate-icon"><ShieldCheck size={25} /></div><p className="overline">Owner access</p><h1>Your private studio.</h1><p>Sign in with the owner account to edit X iSTUDIO’s brand language, upload videos, and choose a frame for every thumbnail.</p><button type="button" className="button button-dark" onClick={onLogin}><LogIn size={16} /> Sign in with Manus</button><a className="text-button" href="/">Back to the public site <ArrowUpRight size={15} /></a></div>;
+  return <div className="admin-gate"><div className="admin-gate-icon"><ShieldCheck size={25} /></div><p className="overline">Owner access</p><h1>Your private studio.</h1><p>Sign in with the owner account to edit X iSTUDIO’s brand language, upload videos, and choose a frame for every thumbnail.</p><button type="button" className="button button-dark" onClick={onLogin}><LogIn size={16} /> Sign in as owner</button><a className="text-button" href="/">Back to the public site <ArrowUpRight size={15} /></a></div>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

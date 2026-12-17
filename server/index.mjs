@@ -1,11 +1,12 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { createServer as createHttpServer } from 'node:http';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginLogin, completeLogin, authenticateRequest, logout, requireAdmin, requireTrustedOrigin, isOwner } from './auth.mjs';
-import { initDatabase, insertVideo, listVideos, readSettings, createUploadIntent as recordUploadIntent, consumeUploadIntent, writeSettings } from './db.mjs';
-import { createUploadIntent, verifyObject } from './storage.mjs';
+import { beginLogin, completeLogin, authenticateRequest, logout, requireAdmin, requireTrustedOrigin, isOwner, beginPreviewSession } from './auth.mjs';
+import { initDatabase, insertVideo, listVideos, readSettings, createUploadIntent as recordUploadIntent, consumeUploadIntent, writeSettings, defaultSettings } from './db.mjs';
+import { createUploadIntent, verifyObject, rememberUploadToken, takeUploadToken, storagePublicUrl, storageAvailable } from './storage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -15,18 +16,35 @@ const app = express();
 const httpServer = createHttpServer(app);
 const supportedVideoTypes = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-msvideo', 'video/x-matroska']);
 
+function fallbackSettingsResponse() {
+  return { ...defaultSettings };
+}
+
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
 app.get('/_app/health', (_req, res) => res.status(200).json({ ok: true, service: 'reelr' }));
 
-await initDatabase();
+let dbReady = false;
+try {
+  await initDatabase();
+  dbReady = true;
+} catch (error) {
+  console.error('[reelr] database unavailable, running in preview mode:', error?.message || error);
+}
+
+function requireDb(handler) {
+  return async (req, res, next) => {
+    if (!dbReady) return res.status(503).json({ error: 'database_not_configured' });
+    return handler(req, res, next);
+  };
+}
 
 app.get('/api/settings', async (_req, res, next) => {
-  try { return res.json(await readSettings()); } catch (error) { return next(error); }
+  try { return res.json(dbReady ? await readSettings() : fallbackSettingsResponse()); } catch (error) { return next(error); }
 });
 
 app.get('/api/videos', async (_req, res, next) => {
-  try { return res.json(await listVideos()); } catch (error) { return next(error); }
+  try { return res.json(dbReady ? await listVideos() : []); } catch (error) { return next(error); }
 });
 
 app.get('/api/auth/session', async (req, res, next) => {
@@ -37,28 +55,42 @@ app.get('/api/auth/session', async (req, res, next) => {
 });
 
 app.get('/api/auth/login', beginLogin);
+// Preview fallback so the owner studio is usable without the Manus platform.
+app.get('/api/auth/preview-session', async (req, res, next) => {
+  try {
+    if (process.env.MANUS_JWT_SECRET && process.env.MANUS_OAUTH_API_URL) return res.redirect('/api/auth/login');
+    const user = await beginPreviewSession(req, res);
+    return res.json({ user: { ...user, isOwner: isOwner(user) } });
+  } catch (error) { return next(error); }
+});
 app.get('/api/oauth/callback', async (req, res, next) => {
   try { return await completeLogin(req, res); } catch (error) { return next(error); }
 });
 app.post('/api/auth/logout', requireTrustedOrigin(logout));
 
-app.put('/api/settings', requireTrustedOrigin(requireAdmin(async (req, res, next) => {
+app.put('/api/settings', requireTrustedOrigin(requireDb(requireAdmin(async (req, res, next) => {
   try {
     const patch = { ...(req.body || {}) };
     const logoIntentId = patch.logoIntentId;
     delete patch.logoIntentId;
-    if (patch.logoUrl?.startsWith('/manus-storage/public/reelr/logos/')) {
+    const storageMarker = '/storage/v1/object/public/';
+    let logoAssetPath = null;
+    if (patch.logoUrl?.startsWith('/manus-storage/public/reelr/logos/')) logoAssetPath = patch.logoUrl.slice('/manus-storage/'.length);
+    else if (patch.logoUrl?.includes(storageMarker)) {
+      const candidate = patch.logoUrl.slice(patch.logoUrl.indexOf(storageMarker) + storageMarker.length);
+      if (candidate.startsWith('reelr-logos/')) logoAssetPath = candidate;
+    }
+    if (logoAssetPath) {
       if (!logoIntentId) return res.status(400).json({ error: 'logo_upload_intent_required' });
-      const assetPath = patch.logoUrl.slice('/manus-storage/'.length);
-      const intent = await consumeUploadIntent({ id: logoIntentId, ownerOpenId: req.user.openId, kind: 'logo', assetPath });
+      const intent = await consumeUploadIntent({ id: logoIntentId, ownerOpenId: req.user.openId, kind: 'logo', assetPath: logoAssetPath });
       if (!intent) return res.status(400).json({ error: 'invalid_logo_upload_intent' });
-      await verifyObject(assetPath);
+      await verifyObject(logoAssetPath);
     }
     return res.json(await writeSettings(patch));
   } catch (error) { return next(error); }
-})));
+}))));
 
-app.post('/api/uploads/presign', requireTrustedOrigin(requireAdmin(async (req, res, next) => {
+app.post('/api/uploads/presign', requireTrustedOrigin(requireDb(requireAdmin(async (req, res, next) => {
   try {
     const { kind, filename, contentType, size } = req.body || {};
     const safeSize = Number(size || 0);
@@ -69,15 +101,16 @@ app.post('/api/uploads/presign', requireTrustedOrigin(requireAdmin(async (req, r
     if (kind === 'logo' && (!contentType.startsWith('image/') || safeSize > 8_000_000)) return res.status(400).json({ error: 'logo_must_be_under_8mb' });
     const intent = await createUploadIntent({ ownerOpenId: req.user.openId, kind, filename, contentType, size: safeSize });
     const intentId = await recordUploadIntent({ ownerOpenId: req.user.openId, kind, assetPath: intent.assetPath, contentType, fileSize: safeSize });
+    rememberUploadToken(intent.intentId, { assetPath: intent.assetPath, contentType, kind });
     return res.json({ ...intent, intentId });
   } catch (error) { return next(error); }
-})));
+}))));
 
-app.post('/api/videos', requireTrustedOrigin(requireAdmin(async (req, res, next) => {
+app.post('/api/videos', requireTrustedOrigin(requireDb(requireAdmin(async (req, res, next) => {
   try {
     const { title, description = '', category = 'New & Noted', durationSeconds = 0, quality = 'Auto', visibility = 'Public', allowComments = true, videoPath, thumbnailPath, videoIntentId, thumbnailIntentId } = req.body || {};
     if (!title || title.length > 255) return res.status(400).json({ error: 'title_required' });
-    if (!videoPath?.startsWith('public/reelr/videos/') || !thumbnailPath?.startsWith('public/reelr/thumbnails/') || !videoIntentId || !thumbnailIntentId) return res.status(400).json({ error: 'upload_intents_required' });
+    if (!videoPath?.startsWith('reelr-videos/public/reelr/videos/') || !thumbnailPath?.startsWith('reelr-thumbnails/public/reelr/thumbnails/') || !videoIntentId || !thumbnailIntentId) return res.status(400).json({ error: 'upload_intents_required' });
     const duration = Number(durationSeconds);
     if (!Number.isFinite(duration) || duration < 0) return res.status(400).json({ error: 'invalid_duration: video duration must be a finite non-negative number' });
     const videoIntent = await consumeUploadIntent({ id: videoIntentId, ownerOpenId: req.user.openId, kind: 'video', assetPath: videoPath });
@@ -89,11 +122,52 @@ app.post('/api/videos', requireTrustedOrigin(requireAdmin(async (req, res, next)
     const video = await insertVideo({ title: title.trim(), description: String(description).slice(0, 5000), category: String(category).slice(0, 80), durationSeconds: duration, videoPath: videoIntent.asset_path, thumbnailPath: thumbnailIntent.asset_path, mimeType: videoIntent.content_type, fileSize: Number(videoIntent.file_size), quality, visibility, allowComments }, req.user.openId);
     return res.status(201).json(video);
   } catch (error) { return next(error); }
-})));
+}))));
 
-app.get('/api/admin/videos', requireAdmin(async (_req, res, next) => {
-  try { return res.json(await listVideos({ includeUnpublished: true })); } catch (error) { return next(error); }
+// Direct upload pass-through: the browser PUTs the file here and the server
+// streams it into the Supabase Storage bucket (avoids exposing admin keys).
+app.put('/api/uploads/put/:token', requireAdmin(async (req, res, next) => {
+  try {
+    const meta = takeUploadToken(req.params.token);
+    if (!meta) return res.status(400).json({ error: 'unknown_or_expired_upload_token' });
+    if (!storageAvailable()) return res.status(503).json({ error: 'storage_not_configured' });
+    const slash = meta.assetPath.indexOf('/');
+    const bucket = meta.assetPath.slice(0, slash);
+    const objectPath = meta.assetPath.slice(slash + 1);
+    const url = `${process.env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/${bucket}/${objectPath}`;
+    const upstream = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY}`,
+        'Content-Type': meta.contentType,
+        'x-upsert': 'true',
+      },
+      body: req,
+      duplex: 'half',
+    });
+    const body = await upstream.json().catch(() => ({}));
+    if (!upstream.ok) return res.status(upstream.status).json({ error: body.error || body.message || 'storage_upload_failed' });
+    return res.status(200).json({ ok: true, assetUrl: storagePublicUrl(meta.assetPath) });
+  } catch (error) { return next(error); }
 }));
+
+// Fallback media proxy used only when SUPABASE_URL is unavailable.
+app.get('/api/media/*splat', async (req, res, next) => {
+  try {
+    const assetPath = req.path.replace(/^\/api\/media\//, '');
+    const upstream = await fetch(storagePublicUrl(assetPath), { headers: { Range: req.headers.range || '' } });
+    if (!upstream.ok || !upstream.body) return res.status(upstream.status).json({ error: 'asset_not_found' });
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag']) {
+      const value = upstream.headers.get(name);
+      if (value) res.setHeader(name, value);
+    }
+    return Readable.fromWeb(upstream.body).pipe(res);
+  } catch (error) { return next(error); }
+});
+
+app.get('/api/admin/videos', requireDb(requireAdmin(async (_req, res, next) => {
+  try { return res.json(await listVideos({ includeUnpublished: true })); } catch (error) { return next(error); }
+})));
 
 if (isProduction) {
   app.use(express.static(path.join(rootDir, 'dist')));

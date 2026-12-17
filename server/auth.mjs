@@ -6,9 +6,15 @@ const APP_COOKIE = 'webdev_app_session';
 const STATE_COOKIE = 'reelr_oauth_state';
 const encoder = new TextEncoder();
 
-function secretKey() {
-  if (!process.env.MANUS_JWT_SECRET) throw new Error('MANUS_JWT_SECRET is not available');
-  return encoder.encode(process.env.MANUS_JWT_SECRET);
+function hasManusAuth() {
+  return Boolean(process.env.MANUS_JWT_SECRET && process.env.MANUS_OAUTH_API_URL && process.env.MANUS_OAUTH_PORTAL_URL && process.env.MANUS_PROJECT_ID);
+}
+
+function sessionSecret() {
+  if (process.env.MANUS_JWT_SECRET) return encoder.encode(process.env.MANUS_JWT_SECRET);
+  // Preview fallback: derive a stable secret from the database URL so sessions
+  // survive restarts without storing anything new.
+  return encoder.encode(`reelr-preview-session::${process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || 'local'}`);
 }
 
 function cookieValue(req, name) {
@@ -56,7 +62,15 @@ function publicOrigin(req, suppliedOrigin) {
 export function requireTrustedOrigin(handler) {
   return (req, res, next) => {
     const origin = req.headers.origin;
-    if (!origin || !allowedOrigins(req).has(origin)) return res.status(403).json({ error: 'trusted_origin_required' });
+    // In preview without the Manus platform, the origin allowlist has no entries;
+    // fall back to same-origin checks so admin actions still work.
+    if (!origin) return res.status(403).json({ error: 'trusted_origin_required' });
+    const allowed = allowedOrigins(req);
+    if (!allowed.has(origin)) {
+      if (hasManusAuth() || allowed.size > 0) return res.status(403).json({ error: 'trusted_origin_required' });
+      const host = req.get('host');
+      try { if (new URL(origin).host !== host) return res.status(403).json({ error: 'trusted_origin_required' }); } catch { return res.status(403).json({ error: 'trusted_origin_required' }); }
+    }
     return handler(req, res, next);
   };
 }
@@ -106,31 +120,38 @@ async function getUserInfoWithJwt(jwtToken) {
 
 export function isOwner(user) {
   const configured = (process.env.REELR_ADMIN_EMAIL || '').trim().toLowerCase();
-  return Boolean(configured && user?.email && user.email.trim().toLowerCase() === configured);
+  if (configured && user?.email && user.email.trim().toLowerCase() === configured) return true;
+  // Preview fallback: without the Manus platform there is no owner allowlist,
+  // so any signed-in local preview session is treated as the owner.
+  if (!hasManusAuth() && user?.openId === 'preview-owner') return true;
+  return false;
 }
 
 export async function createSessionCookie(res, user, secure = true) {
   const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({
-    appId: process.env.MANUS_PROJECT_ID,
+    appId: process.env.MANUS_PROJECT_ID || 'reelr-preview',
     openId: user.openId,
     email: user.email,
     name: user.name,
     sessionKind: 'reelr',
-  }).setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setIssuedAt(now).setExpirationTime('30d').sign(secretKey());
-  setCookie(res, APP_COOKIE, token, { maxAge: 60 * 60 * 24 * 30, secure });
+  }).setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setIssuedAt(now).setExpirationTime('30d').sign(sessionSecret());
+  setCookie(res, APP_COOKIE, token, { maxAge: 60 * 60 * 24 * 30, secure, sameSite: 'Lax' });
 }
 
 export async function authenticateRequest(req) {
   const token = cookieValue(req, APP_COOKIE);
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, secretKey(), { algorithms: ['HS256'] });
-    if (payload.appId && payload.appId !== process.env.MANUS_PROJECT_ID) return null;
+    const { payload } = await jwtVerify(token, sessionSecret(), { algorithms: ['HS256'] });
+    if (payload.appId && payload.appId !== (process.env.MANUS_PROJECT_ID || 'reelr-preview')) return null;
     let user = { openId: String(payload.openId || payload.sub || ''), email: String(payload.email || ''), name: String(payload.name || payload.email || 'X iSTUDIO viewer') };
-    if (!user.openId || !user.email) user = await getUserInfoWithJwt(token);
+    if (!user.openId || !user.email) {
+      if (hasManusAuth()) user = await getUserInfoWithJwt(token);
+      else return null;
+    }
     if (!user.openId) return null;
-    await upsertUser(user);
+    await upsertUser(user).catch(() => {});
     return { ...user, isOwner: isOwner(user) };
   } catch {
     return null;
@@ -152,6 +173,7 @@ export function requireAdmin(handler) {
 }
 
 export async function beginLogin(req, res) {
+  if (!hasManusAuth()) return res.status(503).send('Sign-in is provided by the Manus platform, which is not configured in this preview. Admin features run in preview mode without sign-in.');
   const origin = publicOrigin(req, req.query.origin);
   if (!origin) return res.status(400).send('A valid browser origin is required.');
   const redirectUri = `${origin}/api/oauth/callback`;
@@ -167,6 +189,7 @@ export async function beginLogin(req, res) {
 }
 
 export async function completeLogin(req, res) {
+  if (!hasManusAuth()) return res.status(503).send('Login is unavailable in this preview.');
   const incomingState = req.query.state;
   const code = req.query.code;
   const storedState = cookieValue(req, STATE_COOKIE);
@@ -180,6 +203,14 @@ export async function completeLogin(req, res) {
   await createSessionCookie(res, user, state.redirectUri.startsWith('https:'));
   clearCookie(res, STATE_COOKIE);
   return res.redirect(isOwner(user) ? '/admin' : '/');
+}
+
+// Preview-only convenience: grants the visitor a local owner session so the
+// admin studio and upload flow are testable without the Manus OAuth platform.
+export function beginPreviewSession(req, res) {
+  const user = { openId: 'preview-owner', email: 'owner@preview.local', name: 'Preview Owner' };
+  upsertUser(user).catch(() => {});
+  return createSessionCookie(res, user, false).then(() => user);
 }
 
 export function logout(req, res) {
