@@ -2,6 +2,7 @@
   "routes": [
     { "path": "/", "title": "Xxix" },
     { "path": "/admin", "title": "Xxix — Admin studio" },
-    { "path": "/admin/upload", "title": "Xxix — Upload app" }
+    { "path": "/admin/upload", "title": "Xxix — Upload app" },
+    { "path": "/upload-app", "title": "Xxix — Upload app" }
   ]
 }

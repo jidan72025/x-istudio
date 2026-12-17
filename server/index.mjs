@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beginLogin, completeLogin, authenticateRequest, logout, requireAdmin, requireTrustedOrigin, isOwner, beginPreviewSession } from './auth.mjs';
+import { authenticateRequest, logout, requireAdmin, requireTrustedOrigin, isOwner, beginPreviewSession, ownerEmail, createPreviewSessionCookie } from './auth.mjs';
 import { initDatabase, insertVideo, listVideos, readSettings, createUploadIntent as recordUploadIntent, consumeUploadIntent, writeSettings, defaultSettings } from './db.mjs';
 import { createUploadIntent, verifyObject, rememberUploadToken, takeUploadToken, storagePublicUrl, storageAvailable } from './storage.mjs';
 
@@ -49,24 +49,77 @@ app.get('/api/videos', async (_req, res, next) => {
 
 app.get('/api/auth/session', async (req, res, next) => {
   try {
-    const user = await authenticateRequest(req);
-    return res.json({ user: user ? { openId: user.openId, email: user.email, name: user.name, isOwner: isOwner(user) } : null });
+    let user = await authenticateRequest(req);
+    if (!user) {
+      // Accept Supabase session tokens passed via cookie (set by the client
+      // after supabase.auth.signInWithPassword / signInWithOAuth).
+      const token = cookieValue(req, 'reelr_sb_session');
+      if (token) {
+        try {
+          const base = process.env.SUPABASE_URL?.replace(/\/$/, '');
+          const response = await fetch(`${base}/auth/v1/user`, { headers: { Authorization: `Bearer ${token}`, apikey: process.env.SUPABASE_ANON_KEY || '' } });
+          if (response.ok) {
+            const payload = await response.json();
+            if (payload.id && payload.email) {
+              user = { openId: payload.id, email: payload.email, name: payload.user_metadata?.name || payload.user_metadata?.full_name || payload.email, isOwner: isOwner({ email: payload.email }) };
+              await upsertUser(user).catch(() => {});
+            }
+          }
+        } catch {}
+      }
+    }
+    return res.json({ user: user ? { openId: user.openId, email: user.email, name: user.name, isOwner: isOwner(user) } : null, ownerEmail: ownerEmail() });
   } catch (error) { return next(error); }
 });
 
-app.get('/api/auth/login', beginLogin);
-// Preview fallback so the owner studio is usable without the Manus platform.
+// Real owner authentication: Supabase email/password sign-up restricted to the
+// owner Gmail, plus Google OAuth handled client-side via supabase-js.
+app.post('/api/auth/owner-signup', async (req, res, next) => {
+  try {
+    const base = process.env.SUPABASE_URL?.replace(/\/$/, '');
+    if (!base) return res.status(503).json({ error: 'auth_not_configured' });
+    const { email, password } = req.body || {};
+    if (!email || !password) return res.status(400).json({ error: 'email_and_password_required' });
+    if (String(email).trim().toLowerCase() !== ownerEmail()) return res.status(403).json({ error: `only_the_owner_account_may_sign_up (${ownerEmail()})` });
+    if (String(password).length < 6) return res.status(400).json({ error: 'password_min_6_characters' });
+    const response = await fetch(`${base}/auth/v1/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: process.env.SUPABASE_ANON_KEY || '' },
+      body: JSON.stringify({ email: String(email).trim(), password }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (payload.msg === 'User already registered' || /already registered/i.test(payload.msg || '')) {
+        return res.status(409).json({ error: 'owner_account_exists', message: 'Owner account already exists. Please sign in instead.' });
+      }
+      return res.status(response.status).json({ error: payload.msg || payload.error_description || payload.error || 'signup_failed' });
+    }
+    return res.status(201).json({ ok: true, needsEmailConfirmation: !payload.access_token });
+  } catch (error) { return next(error); }
+});
+
+// Preview-only local owner session used when Supabase Auth is unreachable.
 app.get('/api/auth/preview-session', async (req, res, next) => {
   try {
-    if (process.env.MANUS_JWT_SECRET && process.env.MANUS_OAUTH_API_URL) return res.redirect('/api/auth/login');
     const user = await beginPreviewSession(req, res);
     return res.json({ user: { ...user, isOwner: isOwner(user) } });
   } catch (error) { return next(error); }
 });
-app.get('/api/oauth/callback', async (req, res, next) => {
-  try { return await completeLogin(req, res); } catch (error) { return next(error); }
+// Preview fallback so the owner studio is usable without the Manus platform.
+app.get('/api/auth/preview-session', async (req, res, next) => {
+  try {
+    if (process.env.MANUS_JWT_SECRET && process.env.MANUS_OAUTH_API_URL) return res.status(503).json({ error: 'use_supabase_auth' });
+    const user = await beginPreviewSession(req, res);
+    return res.json({ user: { ...user, isOwner: isOwner(user) } });
+  } catch (error) { return next(error); }
 });
 app.post('/api/auth/logout', requireTrustedOrigin(logout));
+
+function cookieValue(req, name) {
+  const cookies = req.headers.cookie?.split(';').map((part) => part.trim()) || [];
+  const entry = cookies.find((part) => part.startsWith(`${name}=`));
+  return entry ? decodeURIComponent(entry.slice(name.length + 1)) : null;
+}
 
 app.put('/api/settings', requireTrustedOrigin(requireDb(requireAdmin(async (req, res, next) => {
   try {

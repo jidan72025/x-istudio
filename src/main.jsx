@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import React from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AlertCircle,
@@ -58,6 +59,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import './styles.css';
+import { supabase, supabaseConfigured, mirrorSessionCookie } from './supabase-client.js';
 
 const image = (id, width = 1100) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${width}&q=86`;
 const EXISTING_LOGO_URL = 'https://i.ibb.co.com/svPt8d3B/Gemini-Generated-Image-f86cyif86cyif86c.jpg';
@@ -164,8 +166,32 @@ function App() {
     const manifest = document.querySelector('link[rel="manifest"]');
     if (manifest) manifest.href = uploadApp ? '/admin-upload-manifest.webmanifest' : '/manifest.webmanifest';
   }, [uploadApp]);
-  if (uploadApp) return <AdminDashboard uploadOnly />;
-  return window.location.pathname.startsWith('/admin') ? <AdminDashboard /> : <PublicApp />;
+  if (uploadApp) return <ErrorBoundary><AdminDashboard uploadOnly /></ErrorBoundary>;
+  if (window.location.pathname.startsWith('/admin')) return <ErrorBoundary><AdminDashboard /></ErrorBoundary>;
+  return <ErrorBoundary><PublicApp /></ErrorBoundary>;
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return <div className="admin-gate">
+        <div className="admin-gate-icon"><AlertCircle size={25} /></div>
+        <p className="overline">Something went wrong</p>
+        <h1>This screen could not load.</h1>
+        <p>{String(this.state.error?.message || this.state.error)}</p>
+        <button type="button" className="button button-dark" onClick={() => window.location.reload()}>Reload the page</button>
+        <a className="text-button" href="/">Back to the public site <ArrowUpRight size={15} /></a>
+      </div>;
+    }
+    return this.props.children;
+  }
 }
 
 function PublicApp() {
@@ -415,6 +441,7 @@ function AdminDashboard({ uploadOnly = false }) {
   const [busy, setBusy] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [authMode, setAuthMode] = useState(null);
   useEffect(() => { document.title = 'Xxix'; }, []);
   useEffect(() => { const handlePrompt = (event) => { event.preventDefault(); setInstallPrompt(event); }; const handleInstalled = () => setInstallPrompt(null); window.addEventListener('beforeinstallprompt', handlePrompt); window.addEventListener('appinstalled', handleInstalled); return () => { window.removeEventListener('beforeinstallprompt', handlePrompt); window.removeEventListener('appinstalled', handleInstalled); }; }, []);
   const videoRef = useRef(null);
@@ -423,7 +450,7 @@ function AdminDashboard({ uploadOnly = false }) {
   const loadAdmin = async () => {
     try {
       const [sessionData, settingsData] = await Promise.all([api('/api/auth/session'), api('/api/settings')]);
-      setSession({ loading: false, user: sessionData.user });
+      setSession({ loading: false, user: sessionData.user, ownerEmail: sessionData.ownerEmail });
       const brandedSettings = { ...DEFAULT_SETTINGS, ...settingsData, siteName: settingsData.siteName || DEFAULT_SETTINGS.siteName, logoUrl: settingsData.logoUrl || EXISTING_LOGO_URL };
       setSettings(brandedSettings);
       setDraft(brandedSettings);
@@ -434,16 +461,23 @@ function AdminDashboard({ uploadOnly = false }) {
     } catch (error) { setSession({ loading: false, user: null, error: error.message }); }
   };
   useEffect(() => { loadAdmin(); }, []);
+  useEffect(() => {
+    if (!supabaseConfigured) return undefined;
+    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'SIGNED_OUT') {
+        (async () => { await mirrorSessionCookie(); if (event === 'SIGNED_IN') loadAdmin(); })();
+      }
+    });
+    return () => subscription.subscription?.unsubscribe();
+  }, []);
 
   const requestInstall = async () => { if (installPrompt) { setInstallHelpOpen(false); installPrompt.prompt(); await installPrompt.userChoice.catch(() => null); setInstallPrompt(null); } else setInstallHelpOpen(true); };
-  const login = async () => {
-    try {
-      const response = await fetch('/api/auth/preview-session');
-      if (response.ok) { window.location.reload(); return; }
-    } catch {}
-    window.location.href = `/api/auth/login?origin=${encodeURIComponent(window.location.origin)}`;
+  const logout = async () => {
+    try { if (supabaseConfigured) await supabase.auth.signOut(); } catch {}
+    document.cookie = 'reelr_sb_session=; path=/; max-age=0; SameSite=Lax';
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/';
   };
-  const logout = async () => { await fetch('/api/auth/logout', { method: 'POST' }); window.location.href = '/'; };
   const updateDraft = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
   const updateCategory = (index, value) => setCategoryDraft((current) => current.map((category, itemIndex) => itemIndex === index ? value : category));
   const addCategory = () => setCategoryDraft((current) => [...current, `Category ${current.length + 1}`]);
@@ -514,7 +548,7 @@ function AdminDashboard({ uploadOnly = false }) {
   };
 
   if (session.loading) return <AdminShell settings={settings}><div className="admin-loading"><LoaderCircle className="spin" size={24} /> Checking owner access…</div></AdminShell>;
-  if (!session.user) return <AdminShell settings={settings}><AdminGate onLogin={login} /></AdminShell>;
+  if (!session.user) return <AdminShell settings={settings}><AdminGate onAuthed={loadAdmin} authMode={authMode} setAuthMode={setAuthMode} ownerEmail={session.ownerEmail} /></AdminShell>;
   if (!session.user.isOwner) return <AdminShell settings={settings}><div className="admin-denied"><ShieldCheck size={30} /><h1>This studio is owner-only.</h1><p>You’re signed in as {session.user.email || 'a viewer'}, but this account is not on the X iSTUDIO owner allowlist.</p><div><a className="button button-dark" href="/">Back to viewing</a><button className="text-button" type="button" onClick={logout}>Sign out <LogOut size={15} /></button></div></div></AdminShell>;
 
   return <AdminShell settings={settings} user={session.user} onLogout={logout}>
@@ -544,8 +578,91 @@ function AdminShell({ settings, user, onLogout, children }) {
   return <div className={`admin-shell ${uploadApp ? 'upload-app-shell' : ''}`}><header className="admin-nav"><a className="brand-link" href="/"><Brand settings={settings} />{uploadApp && <span className="upload-admin-label">Admin</span>}</a><div className="admin-nav-right">{uploadApp && <Bell className="upload-notification" size={17} aria-label="Notifications" />}{user && <span className="admin-user"><UserRound size={14} /> {user.name || user.email}</span>}{onLogout && <button type="button" className="icon-button" onClick={onLogout} aria-label="Sign out"><LogOut size={17} /></button>}</div></header><main className="admin-main">{children}</main><footer className="admin-footer"><span>X iSTUDIO owner studio</span><span>Uploads are protected by owner sign-in and stored outside the app server.</span></footer></div>;
 }
 
-function AdminGate({ onLogin }) {
-  return <div className="admin-gate"><div className="admin-gate-icon"><ShieldCheck size={25} /></div><p className="overline">Owner access</p><h1>Your private studio.</h1><p>Sign in with the owner account to edit X iSTUDIO’s brand language, upload videos, and choose a frame for every thumbnail.</p><button type="button" className="button button-dark" onClick={onLogin}><LogIn size={16} /> Sign in as owner</button><a className="text-button" href="/">Back to the public site <ArrowUpRight size={15} /></a></div>;
+function AdminGate({ onAuthed, authMode, setAuthMode, ownerEmail }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const owner = String(ownerEmail || 'jidan72025@gmail.com');
+
+  const handlePasswordSubmit = async (event) => {
+    event.preventDefault();
+    setError(''); setNotice('');
+    if (!email.trim() || !password) { setError('Enter your email and password.'); return; }
+    if (authMode === 'signup' && password !== confirmPassword) { setError('The two passwords do not match.'); return; }
+    setBusy(true);
+    try {
+      if (authMode === 'signup') {
+        const response = await fetch('/api/auth/owner-signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim(), password }) });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          if (payload.error === 'owner_account_exists') { setAuthMode('signin'); setNotice('Owner account already exists — please sign in.'); }
+          else setError(payload.message || payload.error || 'Sign-up failed.');
+          return;
+        }
+        if (payload.needsEmailConfirmation) { setNotice('Account created. Check your inbox for a confirmation link, then sign in.'); return; }
+        await mirrorSessionCookie();
+        onAuthed();
+        return;
+      }
+      if (!supabaseConfigured) {
+        setError('Google/email sign-in is not configured in this environment. Use the preview session button below.');
+        return;
+      }
+      const { error: signInError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (signInError) { setError(signInError.message === 'Invalid login credentials' ? 'Wrong email or password.' : signInError.message); return; }
+      if (email.trim().toLowerCase() !== owner) { await supabase.auth.signOut(); setError(`Only ${owner} may sign in as owner.`); return; }
+      await mirrorSessionCookie();
+      onAuthed();
+    } catch { setError('Sign-in could not be completed. Please try again.'); }
+    finally { setBusy(false); }
+  };
+
+  const handleGoogle = async () => {
+    setError('');
+    if (!supabaseConfigured) { setError('Google sign-in is not configured in this environment. Use the preview session button below.'); return; }
+    try {
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin + '/admin', queryParams: { hd: 'gmail.com' } },
+      });
+      if (oauthError) setError(oauthError.message);
+    } catch { setError('Google sign-in could not be started. Please try again.'); }
+  };
+
+  const handlePreview = async () => {
+    setError(''); setBusy(true);
+    try {
+      const response = await fetch('/api/auth/preview-session');
+      if (!response.ok) { setError('Preview session could not be started.'); return; }
+      onAuthed();
+    } catch { setError('Preview session could not be started.'); }
+    finally { setBusy(false); }
+  };
+
+  return <div className="admin-gate">
+    <div className="admin-gate-icon"><ShieldCheck size={25} /></div>
+    <p className="overline">Owner access</p>
+    <h1>Your private studio.</h1>
+    <p>Sign in with the owner account ({owner}) to edit X iSTUDIO’s brand language, upload videos, and choose a frame for every thumbnail.</p>
+    {authMode === null ? <>
+      <button type="button" className="button button-dark" onClick={handleGoogle}><LogIn size={16} /> Continue with Google</button>
+      <button type="button" className="button button-dark" onClick={() => setAuthMode('signin')}><LogIn size={16} /> Sign in with email</button>
+      <button type="button" className="button button-dark" onClick={() => setAuthMode('signup')}><LogIn size={16} /> First time? Create owner account</button>
+      <button type="button" className="text-button" onClick={handlePreview} disabled={busy}><LogIn size={15} /> Preview owner session (no email)</button>
+      <a className="text-button" href="/">Back to the public site <ArrowUpRight size={15} /></a>
+    </> : <form onSubmit={handlePasswordSubmit} className="admin-auth-form">
+      <label className="field"><span>Email</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder={owner} autoComplete="email" /></label>
+      <label className="field"><span>Password</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password" autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} /></label>
+      {authMode === 'signup' && <label className="field"><span>Confirm password</span><input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Repeat your password" autoComplete="new-password" /></label>}
+      {error && <div className="form-error"><AlertCircle size={15} /> {error}</div>}
+      {notice && <div className="form-success"><Check size={15} /> {notice}</div>}
+      <button className="button button-dark" type="submit" disabled={busy}>{busy ? 'Working…' : authMode === 'signup' ? 'Create owner account' : 'Sign in'}</button>
+      <button type="button" className="text-button" onClick={() => { setAuthMode(null); setError(''); setNotice(''); }}>Back to all sign-in options</button>
+    </form>}
+  </div>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

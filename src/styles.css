@@ -344,6 +344,17 @@ h2 { margin: 0; font-size: clamp(32px, 4vw, 54px); line-height: .95; letter-spac
 .admin-gate h1, .admin-denied h1 { margin: 0; font-size: clamp(43px, 6vw, 71px); line-height: .9; letter-spacing: -.075em; }
 .admin-gate > p:not(.overline), .admin-denied > p { max-width: 420px; margin: 20px 0 27px; color: #71747a; font-size: 13px; line-height: 1.6; }
 .admin-gate .text-button, .admin-denied .text-button { margin-top: 19px; }
+.admin-gate .button { margin-top: 10px; min-width: 280px; justify-content: center; }
+.admin-auth-form { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 14px; margin-top: 8px; text-align: left; }
+.admin-auth-form .field { display: flex; flex-direction: column; gap: 6px; }
+.admin-auth-form .field span { font-size: 12px; color: #71747a; }
+.admin-auth-form input { background: transparent; border: 1px solid #2c2c31; border-radius: 10px; padding: 11px 13px; color: inherit; font: inherit; }
+.admin-auth-form input:focus { outline: none; border-color: var(--acid); }
+.admin-auth-form .button { min-width: 0; width: 100%; }
+.admin-auth-form .text-button { margin-top: 4px; }
+.admin-auth-form .form-error, .admin-auth-form .form-success { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.admin-auth-form .form-error { color: #ff6b6b; }
+.admin-auth-form .form-success { color: #7dd87d; }
 .admin-denied > svg { margin-bottom: 19px; color: var(--coral); }
 .admin-denied > div { display: flex; align-items: center; gap: 18px; }
 .admin-footer { display: flex; justify-content: space-between; gap: 20px; padding: 23px 48px; border-top: 1px solid var(--line); color: #898c91; font: 9px var(--mono); text-transform: uppercase; letter-spacing: .06em; }
