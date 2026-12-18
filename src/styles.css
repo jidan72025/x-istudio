@@ -798,3 +798,18 @@ h2 { color: #fff; }
 .upload-install-button:hover { box-shadow:0 0 22px rgba(176,0,255,.42); transform:translateY(-1px); }
 .quality-option.is-disabled { opacity:.35; cursor:not-allowed; filter:saturate(.45); }
 @media (max-width:720px) { .upload-app-shell .admin-header-actions { display:flex; width:100%; align-items:stretch; }.upload-install-button { width:100%; min-height:40px; }.upload-app-shell .mobile-publish-button { min-height:60px; } }
+
+/* Small-screen admin studio: stack panels and keep touch targets large */
+@media (max-width:720px) {
+  .admin-shell .admin-nav { height:60px; padding:0 16px; }
+  .admin-shell .admin-grid { display:block; }
+  .admin-shell .admin-panel { padding:16px; margin-bottom:14px; }
+  .admin-shell .admin-header { flex-direction:column; align-items:flex-start; gap:12px; }
+  .admin-shell .admin-header-actions { flex-wrap:wrap; gap:8px; }
+  .admin-shell .admin-header-actions .button { min-height:40px; }
+  .admin-shell .admin-user { max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .admin-shell .settings-fields { grid-template-columns:1fr; }
+  .admin-shell .field input, .admin-shell .field select, .admin-shell .field textarea { font-size:16px; }
+  .admin-shell .mobile-publish-button, .admin-shell .button { touch-action:manipulation; }
+  .admin-shell .admin-video-row { flex-wrap:wrap; }
+}

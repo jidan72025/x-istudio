@@ -130,6 +130,35 @@ const editorFields = [
 
 const OWNER_TOKEN_KEY = 'xistudio:owner-token';
 
+// Every list that crosses a fetch or storage boundary is normalized here so a
+// malformed response can never crash the dashboard with "i is not iterable".
+function asArray(value) {
+  if (Array.isArray(value)) return value;
+  if (Array.isArray(value?.videos)) return value.videos;
+  if (Array.isArray(value?.items)) return value.items;
+  if (Array.isArray(value?.rows)) return value.rows;
+  return [];
+}
+
+function asSettings(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function safeStorageList(key) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(parsed) ? new Set(parsed) : new Set();
+  } catch { return new Set(); }
+}
+
+function safeStorageObject(key) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {};
+  }
+}
+
 export function readOwnerToken() {
   try { return localStorage.getItem(OWNER_TOKEN_KEY) || ''; } catch { return ''; }
 }
@@ -222,9 +251,9 @@ function PublicApp() {
   const [search, setSearch] = useState('');
   const [selectedVideo, setSelectedVideo] = useState(null);
   const [selectedCreator, setSelectedCreator] = useState(null);
-  const [saved, setSaved] = useState(() => readStorage('xistudio:saved-videos', []));
-  const [videoStats, setVideoStats] = useState(() => readStorage('xistudio:video-stats', {}));
-  const [reactions, setReactions] = useState(() => readStorage('xistudio:video-reactions', {}));
+  const [saved, setSaved] = useState(() => safeStorageList('xistudio:saved-videos'));
+  const [videoStats, setVideoStats] = useState(() => safeStorageObject('xistudio:video-stats'));
+  const [reactions, setReactions] = useState(() => safeStorageObject('xistudio:video-reactions'));
   const [activeTab, setActiveTab] = useState('discover');
   const [searchFocused, setSearchFocused] = useState(false);
   const [toast, setToast] = useState('');
@@ -236,11 +265,13 @@ function PublicApp() {
 
   useEffect(() => {
     Promise.all([api('/api/settings'), api('/api/videos')]).then(([nextSettings, nextVideos]) => {
-      const nextCategories = parseCategories(nextSettings.categories);
+      const fetchedSettings = asSettings(nextSettings);
+      const fetchedVideos = asArray(nextVideos);
+      const nextCategories = parseCategories(fetchedSettings.categories);
       const mergedCategories = nextCategories.length ? nextCategories : DEFAULT_CATEGORIES;
-      setSettings((current) => ({ ...current, ...nextSettings, siteName: nextSettings.siteName || current.siteName, logoUrl: nextSettings.logoUrl || current.logoUrl || EXISTING_LOGO_URL }));
+      setSettings((current) => ({ ...current, ...fetchedSettings, siteName: fetchedSettings.siteName || current.siteName, logoUrl: fetchedSettings.logoUrl || current.logoUrl || EXISTING_LOGO_URL }));
       setCategories(mergedCategories);
-      setUploadedVideos(nextVideos || []);
+      setUploadedVideos(fetchedVideos);
     }).catch(() => {});
   }, []);
   useEffect(() => { document.title = 'Xxix'; }, []);
@@ -256,7 +287,7 @@ function PublicApp() {
   useEffect(() => { writeStorage('xistudio:video-stats', videoStats); }, [videoStats]);
   useEffect(() => { writeStorage('xistudio:video-reactions', reactions); }, [reactions]);
 
-  const videos = useMemo(() => [...uploadedVideos, ...fallbackVideos], [uploadedVideos]);
+  const videos = useMemo(() => [...asArray(uploadedVideos), ...fallbackVideos], [uploadedVideos]);
   const findVideo = (id) => videos.find((video) => String(video.id) === String(id));
 
   const applyHistoryView = (state) => {
@@ -290,7 +321,7 @@ function PublicApp() {
     return videos.filter((video) => {
       const viewCount = parseMetric(video.views);
       const matchesCategory = activeCategory === 'All' || video.category === activeCategory || (activeCategory === 'Trending' && viewCount > 15000);
-      const haystack = [video.title, video.creator, video.category, video.format, ...(video.tags || [])].filter(Boolean).join(' ').toLowerCase();
+      const haystack = [video.title, video.creator, video.category, video.format, ...(Array.isArray(video.tags) ? video.tags : [])].filter(Boolean).join(' ').toLowerCase();
       return matchesCategory && (!query || haystack.includes(query));
     });
   }, [activeCategory, search, videos]);
@@ -298,12 +329,12 @@ function PublicApp() {
   const searchSuggestions = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return [];
-    return videos.filter((video) => [video.title, video.creator, video.category, ...(video.tags || [])].filter(Boolean).join(' ').toLowerCase().includes(query)).slice(0, 6);
+    return videos.filter((video) => [video.title, video.creator, video.category, ...(Array.isArray(video.tags) ? video.tags : [])].filter(Boolean).join(' ').toLowerCase().includes(query)).slice(0, 6);
   }, [search, videos]);
 
   const showToast = (message) => { setToast(message); window.clearTimeout(showToast.timer); showToast.timer = window.setTimeout(() => setToast(''), 2400); };
   const openMobileSearch = () => { setMobileSearchOpen(true); window.requestAnimationFrame(() => searchInputRef.current?.focus()); };
-  const toggleSaved = (video) => setSaved((current) => { const next = new Set(current); next.has(video.id) ? (next.delete(video.id), showToast('Removed from your saved videos')) : (next.add(video.id), showToast('Saved to your videos')); return next; });
+  const toggleSaved = (video) => setSaved((current) => { const next = saved instanceof Set ? new Set(current) : new Set(); next.has(video.id) ? (next.delete(video.id), showToast('Removed from your saved videos')) : (next.add(video.id), showToast('Saved to your videos')); return next; });
   const requestInstall = async () => {
     if (installPrompt) {
       setInstallHelpOpen(false);
@@ -439,7 +470,7 @@ function RelatedWatchCard({ video, onOpen, onMore }) {
   return <article className="watch-related-card"><button type="button" className="related-watch-hit" onClick={onOpen}><span className="related-watch-thumb"><img src={assetUrl(video)} alt="" /><span>{video.duration}</span></span><span className="related-watch-copy"><strong>{video.title}</strong><small>{video.creator || 'X iSTUDIO creator'}</small><small>{video.views || 'new'} views • {video.uploadedAt || 'today'}</small></span></button><button type="button" className="related-more" onClick={(event) => { event.stopPropagation(); onMore(); }} aria-label={`More actions for ${video.title}`}><MoreHorizontal size={17} /></button></article>;
 }
 
-function readStorage(key, fallback) { try { const value = JSON.parse(localStorage.getItem(key)); return value === null || value === undefined ? (fallback instanceof Array ? new Set(fallback) : fallback) : (key === 'xistudio:saved-videos' ? new Set(value) : value); } catch { return fallback instanceof Array ? new Set(fallback) : fallback; } }
+function readStorage(key, fallback) { try { const value = JSON.parse(localStorage.getItem(key)); return value === null || value === undefined ? (fallback instanceof Array ? new Set(fallback) : fallback) : (key === 'xistudio:saved-videos' ? new Set(Array.isArray(value) ? value : []) : value); } catch { return fallback instanceof Array ? new Set(fallback) : fallback; } }
 function writeStorage(key, value) { try { localStorage.setItem(key, JSON.stringify(value instanceof Set ? [...value] : value)); } catch {} }
 function parseMetric(value) { if (typeof value === 'number') return value; const match = String(value || '0').toLowerCase().match(/^([\d.]+)\s*([km])?/); if (!match) return 0; const number = Number(match[1]); return match[2] === 'm' ? number * 1000000 : match[2] === 'k' ? number * 1000 : number; }
 function formatMetric(value) { const number = Number(value || 0); if (number >= 1000000) return `${(number / 1000000).toFixed(number >= 10000000 ? 0 : 1).replace('.0', '')}M`; if (number >= 1000) return `${(number / 1000).toFixed(number >= 10000 ? 0 : 1).replace('.0', '')}K`; return String(Math.round(number)); }
@@ -469,15 +500,19 @@ function AdminDashboard({ uploadOnly = false }) {
   const loadAdmin = async () => {
     try {
       const [sessionData, settingsData] = await Promise.all([api('/api/auth/session'), api('/api/settings')]);
-      setSession({ loading: false, user: sessionData.user, ownerEmail: sessionData.ownerEmail });
-      const brandedSettings = { ...DEFAULT_SETTINGS, ...settingsData, siteName: settingsData.siteName || DEFAULT_SETTINGS.siteName, logoUrl: settingsData.logoUrl || EXISTING_LOGO_URL };
+      setSession({ loading: false, user: asSettings(sessionData).user || null, ownerEmail: sessionData.ownerEmail });
+      const fetchedSettings = asSettings(settingsData);
+      const brandedSettings = { ...DEFAULT_SETTINGS, ...fetchedSettings, siteName: fetchedSettings.siteName || DEFAULT_SETTINGS.siteName, logoUrl: fetchedSettings.logoUrl || EXISTING_LOGO_URL };
       setSettings(brandedSettings);
       setDraft(brandedSettings);
       const loadedCategories = parseCategories(brandedSettings.categories);
       setCategoryDraft(loadedCategories.length ? loadedCategories : DEFAULT_CATEGORIES);
       setUpload((current) => ({ ...current, category: (loadedCategories[0] || DEFAULT_CATEGORIES[0]) }));
-      if (sessionData.user?.isOwner) setVideos(await api('/api/admin/videos'));
-    } catch (error) { setSession({ loading: false, user: null, error: error.message }); }
+      if (sessionData.user?.isOwner) {
+        const adminVideos = asArray(await api('/api/admin/videos'));
+        setVideos(adminVideos);
+      }
+    } catch (error) { setSession({ loading: false, user: null, error: error?.message || String(error) }); }
   };
   useEffect(() => { loadAdmin(); }, []);
 
@@ -488,9 +523,9 @@ function AdminDashboard({ uploadOnly = false }) {
     setSession({ loading: false, user: null, ownerEmail: session.ownerEmail });
   };
   const updateDraft = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
-  const updateCategory = (index, value) => setCategoryDraft((current) => current.map((category, itemIndex) => itemIndex === index ? value : category));
-  const addCategory = () => setCategoryDraft((current) => [...current, `Category ${current.length + 1}`]);
-  const removeCategory = (index) => setCategoryDraft((current) => current.length <= 1 ? current : current.filter((_, itemIndex) => itemIndex !== index));
+  const updateCategory = (index, value) => setCategoryDraft((current) => (Array.isArray(current) ? current : DEFAULT_CATEGORIES).map((category, itemIndex) => itemIndex === index ? value : category));
+  const addCategory = () => setCategoryDraft((current) => [...(Array.isArray(current) ? current : DEFAULT_CATEGORIES), `Category ${((Array.isArray(current) ? current : DEFAULT_CATEGORIES).length || DEFAULT_CATEGORIES.length) + 1}`]);
+  const removeCategory = (index) => setCategoryDraft((current) => { const list = Array.isArray(current) ? current : DEFAULT_CATEGORIES; return list.length <= 1 ? list : list.filter((_, itemIndex) => itemIndex !== index); });
 
   const uploadAsset = async (file, kind, onProgress) => {
     const contentType = uploadMimeType(file, kind);
@@ -515,10 +550,10 @@ function AdminDashboard({ uploadOnly = false }) {
   const saveSiteSettings = async (event) => {
     event.preventDefault(); setNotice(''); setBusy(true);
     try {
-      let nextDraft = { ...draft, categories: JSON.stringify(categoryDraft.map((category) => category.trim()).filter(Boolean)) };
+      let nextDraft = { ...draft, categories: JSON.stringify((Array.isArray(categoryDraft) ? categoryDraft : DEFAULT_CATEGORIES).map((category) => String(category).trim()).filter(Boolean)) };
       if (logoFile) { setNotice('Uploading your logo…'); const logoIntent = await uploadAsset(logoFile, 'logo'); nextDraft = { ...draft, logoUrl: logoIntent.assetUrl, logoIntentId: logoIntent.intentId }; }
-      const savedSettings = await api('/api/settings', { method: 'PUT', body: JSON.stringify(nextDraft) });
-      const nextSettings = { ...savedSettings, categories: JSON.stringify(parseCategories(savedSettings.categories)) };
+      const savedSettings = asSettings(await api('/api/settings', { method: 'PUT', body: JSON.stringify(nextDraft) }));
+      const nextSettings = { ...DEFAULT_SETTINGS, ...savedSettings, categories: JSON.stringify(parseCategories(savedSettings.categories)) };
       setSettings(nextSettings); setDraft(nextSettings); setCategoryDraft(parseCategories(nextSettings.categories)); localStorage.setItem('xistudio:categories', JSON.stringify(parseCategories(nextSettings.categories))); setLogoFile(null); setLogoPreview(''); setNotice('Brand and copy changes saved.');
     } catch (error) { setNotice(error.message); } finally { setBusy(false); }
   };
@@ -547,11 +582,13 @@ function AdminDashboard({ uploadOnly = false }) {
     try {
       const videoIntent = await uploadAsset(upload.file, 'video', (ratio) => setUpload((current) => ({ ...current, progress: Math.round(ratio * 70), status: `Uploading video… ${Math.round(ratio * 70)}%` })));
       setUpload((current) => ({ ...current, status: 'Preparing thumbnail…', progress: 72 }));
-      const thumbFile = upload.thumbnailFile || new File([await (await fetch(upload.thumbnailDataUrl)).blob()], `${upload.file.name}.jpg`, { type: 'image/jpeg' });
+      const thumbSource = upload.thumbnailFile || (upload.thumbnailDataUrl ? await (await fetch(upload.thumbnailDataUrl)).blob() : null);
+      if (!thumbSource) throw new Error('Choose a thumbnail frame or upload a custom thumbnail.');
+      const thumbFile = upload.thumbnailFile || new File([thumbSource], `${upload.file.name}.jpg`, { type: 'image/jpeg' });
       const thumbnailIntent = await uploadAsset(thumbFile, 'thumbnail', (ratio) => setUpload((current) => ({ ...current, progress: 72 + Math.round(ratio * 23), status: `Uploading thumbnail… ${72 + Math.round(ratio * 23)}%` })));
       setUpload((current) => ({ ...current, status: 'Publishing to X iSTUDIO…', progress: 98 }));
       await api('/api/videos', { method: 'POST', body: JSON.stringify({ title: upload.title.trim(), category: upload.category, durationSeconds: Number.isFinite(upload.duration) ? upload.duration : 0, quality: upload.quality, visibility: upload.visibility, allowComments: upload.allowComments, videoPath: videoIntent.assetPath, thumbnailPath: thumbnailIntent.assetPath, videoIntentId: videoIntent.intentId, thumbnailIntentId: thumbnailIntent.intentId }) });
-      setVideos(await api('/api/admin/videos'));
+      setVideos(asArray(await api('/api/admin/videos')));
       setUpload({ file: null, previewUrl: '', title: '', category: categoryDraft[0] || DEFAULT_CATEGORIES[0], duration: 0, videoHeight: 0, thumbnailTime: 0, thumbnailDataUrl: '', thumbnailFile: null, thumbnailPreviewUrl: '', quality: 'Auto', visibility: 'Public', allowComments: true, progress: 100, status: 'Video published successfully.', error: '' });
     } catch (error) { setUpload((current) => ({ ...current, status: '', error: error.message })); } finally { setBusy(false); }
   };
@@ -559,6 +596,9 @@ function AdminDashboard({ uploadOnly = false }) {
   if (session.loading) return <AdminShell settings={settings}><div className="admin-loading"><LoaderCircle className="spin" size={24} /> Checking owner access…</div></AdminShell>;
   if (!session.user) return <AdminShell settings={settings}><AdminGate onAuthed={loadAdmin} ownerEmail={session.ownerEmail} /></AdminShell>;
   if (!session.user.isOwner) return <AdminShell settings={settings}><div className="admin-denied"><ShieldCheck size={30} /><h1>This studio is owner-only.</h1><p>You’re signed in as {session.user.email || 'a viewer'}, but this account is not on the X iSTUDIO owner allowlist.</p><div><a className="button button-dark" href="/">Back to viewing</a><button className="text-button" type="button" onClick={logout}>Sign out <LogOut size={15} /></button></div></div></AdminShell>;
+
+  const videoList = asArray(videos);
+  const categoryList = asArray(categoryDraft);
 
   return <AdminShell settings={settings} user={session.user} onLogout={logout}>
     <div className={`admin-header ${uploadOnly ? 'upload-app-header' : ''}`}><div><p className="overline">{uploadOnly ? 'X iSTUDIO upload app' : 'Private studio'}</p><h1>{uploadOnly ? 'Publish quickly.' : 'Shape your library.'}</h1><p>{uploadOnly ? 'A focused upload workspace for publishing videos from your phone.' : 'Only your owner account can change the brand, publish videos, or mint storage uploads.'}</p></div><div className="admin-header-actions">{uploadOnly && <button type="button" className="upload-install-button" onClick={requestInstall}><Download size={15} /> Install App</button>}<a className="button button-dark" href={uploadOnly ? '/admin' : '/admin/upload'}>{uploadOnly ? 'Open full admin' : 'Install upload app'} <ExternalLink size={15} /></a><span className="owner-badge"><ShieldCheck size={14} /> owner verified</span></div></div>
@@ -571,12 +611,12 @@ function AdminDashboard({ uploadOnly = false }) {
         <section className="upload-step"><label className="mobile-field"><span><Type size={19} /> Video Title <b>*</b></span><em>{upload.title.length}/100</em><input maxLength={100} value={upload.title} onChange={(event) => setUpload((current) => ({ ...current, title: event.target.value }))} placeholder="Enter video title..." /></label></section>
         <section className="upload-step"><div className="upload-step-heading"><Clapperboard size={21} /><div><span>04 / VIDEO QUALITY</span><small>Only source-supported options are shown</small></div></div><div className="quality-grid">{qualityOptions(upload.videoHeight).map((option) => <button type="button" key={option.value} className={`${upload.quality === option.value ? 'quality-option active' : 'quality-option'}${option.supported ? '' : ' is-disabled'}`} disabled={!option.supported} onClick={() => setUpload((current) => ({ ...current, quality: option.value }))}>{upload.quality === option.value && <Check size={13} />}{option.label}</button>)}</div></section>
         <section className="upload-step"><label className="mobile-field"><span><Eye size={19} /> Visibility</span><select value={upload.visibility} onChange={(event) => setUpload((current) => ({ ...current, visibility: event.target.value }))}><option>Public</option><option>Unlisted</option><option>Private</option></select></label></section>
-        <section className="upload-step"><label className="mobile-field"><span><Tags size={19} /> Category</span><select value={upload.category} onChange={(event) => setUpload((current) => ({ ...current, category: event.target.value }))}><option value="">Select Category</option>{categoryDraft.map((category) => <option key={category}>{category}</option>)}</select></label></section>
+        <section className="upload-step"><label className="mobile-field"><span><Tags size={19} /> Category</span><select value={upload.category} onChange={(event) => setUpload((current) => ({ ...current, category: event.target.value }))}><option value="">Select Category</option>{categoryList.map((category) => <option key={category}>{category}</option>)}</select></label></section>
         <section className="upload-step comment-setting"><div><MessageSquare size={20} /><span>Allow Comments</span></div><button type="button" className={upload.allowComments ? 'switch active' : 'switch'} onClick={() => setUpload((current) => ({ ...current, allowComments: !current.allowComments }))} aria-pressed={upload.allowComments}><i /></button></section>
         {upload.error && <div className="form-error"><AlertCircle size={15} /> {upload.error}</div>}{upload.status && <div className="form-success"><Check size={15} /> {upload.status}</div>}{busy && <div className="upload-progress"><div><span>Publishing…</span><b>{upload.progress}%</b></div><progress max="100" value={upload.progress} /></div>}<button className="mobile-publish-button" type="submit" disabled={busy || !upload.file}><Rocket size={20} /> <span>{busy ? `Uploading ${upload.progress}%` : 'Upload Video'}</span><ArrowRight size={19} /></button>
       </form></section>
     </div>
-    {!uploadOnly && <section className="admin-panel library-panel"><div className="panel-heading"><div><p className="overline">03 / your library</p><h2>Published reels</h2></div><span className="result-count">{videos.length} uploads</span></div>{videos.length ? <div className="admin-video-list">{videos.map((video) => <div className="admin-video-row" key={video.id}><img src={video.thumbnailUrl} alt="" /><div><strong>{video.title}</strong><span>{video.category} · {video.duration}</span></div><span className="published-status"><Check size={13} /> live</span><a href={video.videoUrl} target="_blank" rel="noreferrer" aria-label={`Open ${video.title}`}><ExternalLink size={15} /></a></div>)}</div> : <div className="admin-empty"><FileVideo size={23} /><p>Your published videos will appear here after the first upload.</p></div>}</section>}
+    {!uploadOnly && <section className="admin-panel library-panel"><div className="panel-heading"><div><p className="overline">03 / your library</p><h2>Published reels</h2></div><span className="result-count">{videoList.length} uploads</span></div>{videoList.length ? <div className="admin-video-list">{videoList.map((video) => <div className="admin-video-row" key={video.id}><img src={video.thumbnailUrl} alt="" /><div><strong>{video.title}</strong><span>{video.category} · {video.duration}</span></div><span className="published-status"><Check size={13} /> live</span><a href={video.videoUrl} target="_blank" rel="noreferrer" aria-label={`Open ${video.title}`}><ExternalLink size={15} /></a></div>)}</div> : <div className="admin-empty"><FileVideo size={23} /><p>Your published videos will appear here after the first upload.</p></div>}</section>}
     <canvas ref={canvasRef} className="hidden-canvas" />
     {uploadOnly && installHelpOpen && <InstallHelpModal onClose={() => setInstallHelpOpen(false)} onInstall={installPrompt ? requestInstall : undefined} />}
   </AdminShell>;

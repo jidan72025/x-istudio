@@ -15,10 +15,12 @@ export function getPool() {
       idleTimeoutMillis: 240000,
       connectionTimeoutMillis: 10000,
     });
+    pool.on('error', (error) => {
+      console.error('[reelr] idle database connection error:', error?.message || error);
+    });
   }
   return pool;
 }
-
 export const defaultSettings = {
   siteName: 'X iSTUDIO',
   topline: 'X iSTUDIO / EDITION 04',

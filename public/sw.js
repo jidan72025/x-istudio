@@ -1,5 +1,5 @@
-const CACHE_NAME = 'xistudio-shell-v1';
-const SHELL_ASSETS = ['/', '/manifest.webmanifest'];
+const CACHE_NAME = 'xistudio-shell-v2';
+const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/admin-upload-manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -7,7 +7,11 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
+  );
 });
 
 self.addEventListener('fetch', (event) => {

@@ -25,26 +25,34 @@ app.use(express.json({ limit: '2mb' }));
 app.get('/_app/health', (_req, res) => res.status(200).json({ ok: true, service: 'reelr' }));
 
 let dbReady = false;
-try {
-  await initDatabase();
-  dbReady = true;
-} catch (error) {
-  console.error('[reelr] database unavailable, running in preview mode:', error?.message || error);
+let dbInitPromise = null;
+
+async function ensureDb() {
+  if (dbReady) return true;
+  if (!dbInitPromise) {
+    dbInitPromise = initDatabase()
+      .then(() => { dbReady = true; console.log('[reelr] database connected'); return true; })
+      .catch((error) => { console.error('[reelr] database unavailable:', error?.message || error); return false; })
+      .finally(() => { dbInitPromise = null; });
+  }
+  return dbInitPromise;
 }
+
+await ensureDb();
 
 function requireDb(handler) {
   return async (req, res, next) => {
-    if (!dbReady) return res.status(503).json({ error: 'database_not_configured' });
+    if (!dbReady && !(await ensureDb())) return res.status(503).json({ error: 'database_not_configured' });
     return handler(req, res, next);
   };
 }
 
 app.get('/api/settings', async (_req, res, next) => {
-  try { return res.json(dbReady ? await readSettings() : fallbackSettingsResponse()); } catch (error) { return next(error); }
+  try { await ensureDb(); return res.json(dbReady ? await readSettings() : fallbackSettingsResponse()); } catch (error) { return next(error); }
 });
 
 app.get('/api/videos', async (_req, res, next) => {
-  try { return res.json(dbReady ? await listVideos() : []); } catch (error) { return next(error); }
+  try { await ensureDb(); return res.json(dbReady ? await listVideos() : []); } catch (error) { return next(error); }
 });
 
 app.get('/api/auth/session', async (req, res, next) => {
